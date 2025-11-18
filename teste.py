@@ -1,5 +1,6 @@
 import pandas as pd
 import numpy as np
+import os
 from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.preprocessing import LabelEncoder, OrdinalEncoder
 from sklearn.feature_selection import SequentialFeatureSelector
@@ -11,171 +12,144 @@ from sklearn.neighbors import KNeighborsClassifier
 from sklearn.naive_bayes import CategoricalNB
 from sklearn.neural_network import MLPClassifier
 
-# Ignorar avisos de convergência do MLP para manter o output limpo
+# Ignorar avisos
 from warnings import simplefilter
 from sklearn.exceptions import ConvergenceWarning
-# UserWarning é um built-in do Python, não precisa ser importado do sklearn
 simplefilter("ignore", category=ConvergenceWarning)
-simplefilter("ignore", category=UserWarning) # Deixamos isso para suprimir o aviso
+simplefilter("ignore", category=UserWarning)
 
 
-def carregar_e_limpar_dados():
-    """Carrega os dados e aplica a limpeza inicial."""
-    print("--- 1. Carregando e Limpando Dados ---")
-    file_path = 'mushrooms.csv'
+def carregar_e_preparar_dados():
+    print("--- 1. carregando e pre-processando dados ---")
+    
+    file_path = 'shopping_trends.csv' 
+    
+    # verifica se o arquivo original existe no PC
+    if not os.path.exists(file_path):
+        print(f" O arquivo '{file_path}' não foi encontrado na pasta.")
+        print("coloque o arquivo 'shopping_trends.csv' na mesma pasta deste script.")
+        return None, None
+        
     df = pd.read_csv(file_path)
 
-    # Substituir '?' por NaN
-    df.replace('?', np.nan, inplace=True)
+    cols_to_drop = ['Customer ID'] 
+    if 'Customer ID' in df.columns:
+        df = df.drop(cols_to_drop, axis=1)
 
-    # Separar features (X) e target (y)
-    y_raw = df['class']
-    X_raw = df.drop('class', axis=1)
-
-    # Limpeza (remover colunas da análise anterior)
-    X_clean = X_raw.drop(['stalk-root', 'veil-type'], axis=1)
+    # discretização
+    if 'Age' in df.columns:
+        df['Age_Group'] = pd.cut(df['Age'], bins=[0, 30, 50, 100], labels=['Jovem', 'Adulto', 'Idoso'])
     
-    # Codificar o target (y)
+    if 'Purchase Amount (USD)' in df.columns:
+        df['Spend_Level'] = pd.cut(df['Purchase Amount (USD)'], bins=3, labels=['Baixo', 'Medio', 'Alto'])
+    
+    if 'Review Rating' in df.columns:
+        df['Rating_Level'] = pd.cut(df['Review Rating'], bins=[0, 3.0, 4.0, 5.0], labels=['Baixa', 'Media', 'Alta'])
+
+    if 'Previous Purchases' in df.columns:
+        df['Loyalty_Level'] = pd.cut(df['Previous Purchases'], bins=3, labels=['Novato', 'Recorrente', 'Fiel'])
+
+    # remover as colunas numéricas originais
+    cols_numericas = ['Age', 'Purchase Amount (USD)', 'Review Rating', 'Previous Purchases']
+    cols_presentes = [c for c in cols_numericas if c in df.columns]
+    X_clean = df.drop(cols_presentes + ['Subscription Status'], axis=1)
+    
+    y_raw = df['Subscription Status']
     le = LabelEncoder()
     y = le.fit_transform(y_raw)
-    print(f"Mapeamento da classe: {list(le.classes_)} -> {le.transform(le.classes_)}")
-    print("Limpeza concluída.\n")
+    
     return X_clean, y
 
-def preparar_pipelines_de_dados(X_clean, y):
-    """Cria os dois pipelines de pré-processamento (OHE e LE)."""
-    print("--- 2. Preparando Pipelines de Pré-processamento ---")
+def preparar_dados_para_modelos(X_clean, y):
+    print("--- 2. Preparando dado ---")
 
-    # Dataset 1: X_ohe (One-Hot Encoding)
-    X_ohe = pd.get_dummies(X_clean, drop_first=True)
-    print(f"Shape do X_ohe (para Decision Tree, MLP): {X_ohe.shape}")
+    arquivo_ohe = 'shopping_processado_OHE.csv'
+    arquivo_le = 'shopping_processado_LE.csv'
 
-    # Dataset 2: X_le (Label Encoding / Ordinal)
-    oe = OrdinalEncoder()
-    X_le = oe.fit_transform(X_clean)
-    print(f"Shape do X_le (para k-NN, Naive Bayes): {X_le.shape}")
+    y_df = pd.DataFrame(y, columns=['Subscription Status'])
+
+    if not os.path.exists(arquivo_ohe):
+        print(f"gerando e salvando '{arquivo_ohe}'...")
+        X_ohe = pd.get_dummies(X_clean, drop_first=True)
+        df_ohe_final = pd.concat([y_df, X_ohe], axis=1)
+        df_ohe_final.to_csv(arquivo_ohe, index=False)
+    else:
+        print(f"carregando '{arquivo_ohe}' existente...")
+        df_ohe_final = pd.read_csv(arquivo_ohe)
+
+    X_ohe = df_ohe_final.drop('Subscription Status', axis=1)
+
+    if not os.path.exists(arquivo_le):
+        print(f"gerando e salvando '{arquivo_le}'...")
+        oe = OrdinalEncoder()
+        X_clean_str = X_clean.astype(str) 
+        X_le_array = oe.fit_transform(X_clean_str)
+        X_le = pd.DataFrame(X_le_array, columns=X_clean.columns)
+        df_le_final = pd.concat([y_df, X_le], axis=1)
+        df_le_final.to_csv(arquivo_le, index=False)
+    else:
+        print(f"carregando '{arquivo_le}' existente...")
+        df_le_final = pd.read_csv(arquivo_le)
+
+    X_le = df_le_final.drop('Subscription Status', axis=1)
     
-    # --- Divisão Treino/Teste para AMBOS os datasets ---
-    test_size = 0.2
-    random_state = 42
+    print("dados prontos e salvos/carregados.\n")
+    return X_ohe, X_le
 
-    X_train_ohe, X_test_ohe, y_train, y_test = train_test_split(
-        X_ohe, y, test_size=test_size, random_state=random_state, stratify=y
-    )
-    X_train_le, X_test_le, y_train_le, y_test_le = train_test_split(
-        X_le, y, test_size=test_size, random_state=random_state, stratify=y
-    )
+def treinar_e_avaliar_modelos(X_ohe, X_le, y):
+    print("--- 3. treinando e avaliando modelos ---")
     
-    print("Pipelines prontos.\n")
-    
-    # Retorna todos os dados
-    return (X_train_ohe, X_test_ohe, X_train_le, X_test_le, 
-            y_train, y_test, X_ohe, X_le, y)
+    # Divisão 80/20
+    X_train_ohe, X_test_ohe, y_train, y_test = train_test_split(X_ohe, y, test_size=0.2, random_state=42, stratify=y)
+    X_train_le, X_test_le, _, _ = train_test_split(X_le, y, test_size=0.2, random_state=42, stratify=y)
 
-
-def treinar_e_avaliar_modelos(X_train_ohe, X_test_ohe, X_train_le, X_test_le, y_train, y_test, X_ohe, X_le, y):
-    """Treina e avalia todos os 4 modelos da lista."""
-    print("--- 3. Treinando e Avaliando Modelos ---")
-
-    # --- Modelo 1: Árvore de Decisão (Decision Tree) ---
-    print("\n--- Modelo 1: Árvore de Decisão (criterion='entropy') ---")
+    print("\n--- Árvore de Decisão ---")
     dt_clf = DecisionTreeClassifier(criterion='entropy', random_state=42)
     dt_clf.fit(X_train_ohe, y_train)
     y_pred_dt = dt_clf.predict(X_test_ohe)
-    print("Relatório de Classificação (Conjunto de Teste 80/20):")
-    print(classification_report(y_test, y_pred_dt, target_names=['Comestível (0)', 'Venenoso (1)']))
+    print("Relatório de Classificação (Teste 80/20):")
+    print(classification_report(y_test, y_pred_dt, target_names=['Sem Assinatura (0)', 'Com Assinatura (1)']))
     cv_scores_dt = cross_val_score(dt_clf, X_ohe, y, cv=5)
     print(f"Acurácia Média na Validação Cruzada (5-folds): {cv_scores_dt.mean():.4f}")
 
-    # --- Modelo 2: k-Nearest Neighbors (k-NN) ---
-    print("\n--- Modelo 2: k-Nearest Neighbors (k=5, metric='hamming') ---")
+    print("\n--- k-Nearest Neighbors ---")
     knn_clf = KNeighborsClassifier(n_neighbors=5, metric='hamming')
-    knn_clf.fit(X_train_le, y_train)
+    knn_clf.fit(X_train_le, y_train) 
     y_pred_knn = knn_clf.predict(X_test_le)
-    print("Relatório de Classificação (Conjunto de Teste 80/20):")
-    print(classification_report(y_test, y_pred_knn, target_names=['Comestível (0)', 'Venenoso (1)']))
+    print("Relatório de Classificação (Teste 80/20):")
+    print(classification_report(y_test, y_pred_knn, target_names=['Sem Assinatura (0)', 'Com Assinatura (1)']))
     cv_scores_knn = cross_val_score(knn_clf, X_le, y, cv=5)
     print(f"Acurácia Média na Validação Cruzada (5-folds): {cv_scores_knn.mean():.4f}")
 
-    # --- Modelo 3: Naive Bayes (CategoricalNB) ---
-    print("\n--- Modelo 3: Naive Bayes (CategoricalNB) ---")
-    
-    ### ALTERAÇÃO ###
-    # Voltamos ao código original, sem o 'categories='
+    print("\n--- Naive Bayes ---")
     cnb_clf = CategoricalNB() 
-    
-    cnb_clf.fit(X_train_le, y_train)
+    cnb_clf.fit(X_train_le, y_train) 
     y_pred_cnb = cnb_clf.predict(X_test_le)
-    print("Relatório de Classificação (Conjunto de Teste 80/20):")
-    print(classification_report(y_test, y_pred_cnb, target_names=['Comestível (0)', 'Venenoso (1)']))
-    
-    # O aviso (Warning) pode aparecer aqui, o que é esperado
+    print("Relatório de Classificação (Teste 80/20):")
+    print(classification_report(y_test, y_pred_cnb, target_names=['Sem Assinatura (0)', 'Com Assinatura (1)']))
     cv_scores_cnb = cross_val_score(cnb_clf, X_le, y, cv=5)
-    
-    ### ALTERAÇÃO ###
-    # Usamos np.nanmean para calcular a média, ignorando os 'nan' dos folds que falharam
     print(f"Acurácia Média na Validação Cruzada (5-folds): {np.nanmean(cv_scores_cnb):.4f}")
 
-    # --- Modelo 4: Perceptron Multicamadas (MLP) ---
-    print("\n--- Modelo 4: Perceptron Multicamadas (MLP) ---")
-    mlp_clf = MLPClassifier(random_state=42, max_iter=500, hidden_layer_sizes=(100,))
+    print("\n--- Perceptron Multicamadas (MLP) ---")
+    mlp_clf = MLPClassifier(random_state=42, max_iter=1000, hidden_layer_sizes=(100,))
     mlp_clf.fit(X_train_ohe, y_train)
     y_pred_mlp = mlp_clf.predict(X_test_ohe)
-    print("Relatório de Classificação (Conjunto de Teste 80/20):")
-    print(classification_report(y_test, y_pred_mlp, target_names=['Comestível (0)', 'Venenoso (1)']))
+    print("Relatório de Classificação (Teste 80/20):")
+    print(classification_report(y_test, y_pred_mlp, target_names=['Sem Assinatura (0)', 'Com Assinatura (1)']))
     cv_scores_mlp = cross_val_score(mlp_clf, X_ohe, y, cv=5)
     print(f"Acurácia Média na Validação Cruzada (5-folds): {cv_scores_mlp.mean():.4f}")
-    print("\nTreinamento e Avaliação concluídos.\n")
 
 
-def executar_selecao_de_atributos(X_ohe, y):
-    """Executa o tópico bônus de Seleção de Atributos."""
-    print("--- 4. (Opcional) Seleção de Atributos (Wrapper / Forward Selection) ---")
-    print("Tentando encontrar as 10 melhores features das 91 (OHE)...")
-    
-    dt_wrapper = DecisionTreeClassifier(criterion='entropy', random_state=42)
-    
-    sfs = SequentialFeatureSelector(
-        dt_wrapper, 
-        n_features_to_select=10, 
-        direction='forward', 
-        cv=3,
-        n_jobs=-1
-    )
-    
-    print("Iniciando SequentialFeatureSelector (Forward)... Isso pode demorar.")
-    sfs.fit(X_ohe, y)
-    
-    selected_features = X_ohe.columns[sfs.get_support()]
-    print(f"\nAs 10 features selecionadas foram: {list(selected_features)}")
-    
-    X_ohe_selecionado = sfs.transform(X_ohe)
-    
-    print("Avaliando modelo (Decision Tree) APENAS com as 10 features selecionadas:")
-    cv_scores_sfs = cross_val_score(dt_wrapper, X_ohe_selecionado, y, cv=5)
-    print(f"Acurácia Média na Validação Cruzada (apenas 10 features): {cv_scores_sfs.mean():.4f}")
-
-
-# --- Função Principal para Executar o Script ---
 def main():
-    # Etapa 1
-    X_clean, y = carregar_e_limpar_dados()
+    X_clean, y_full = carregar_e_preparar_dados()
     
-    # Etapa 2
-    (X_train_ohe, X_test_ohe, X_train_le, X_test_le, 
-     y_train, y_test, X_ohe, X_le, y_full) = preparar_pipelines_de_dados(X_clean, y)
+    if X_clean is not None:
+        X_ohe, X_le = preparar_dados_para_modelos(X_clean, y_full)
+        
+        # Treina e avalia
+        treinar_e_avaliar_modelos(X_ohe, X_le, y_full)
     
-    # Etapa 3
-    treinar_e_avaliar_modelos(
-        X_train_ohe, X_test_ohe, X_train_le, X_test_le, 
-        y_train, y_test, X_ohe, X_le, y_full
-    )
-    
-    # Etapa 4 (Opcional)
-    # executar_selecao_de_atributos(X_ohe, y_full)
-    
-    print("\n--- Fim do Script ---")
+    print("\n--- fim ---")
 
-# Executa a função principal quando o script é rodado
 if __name__ == "__main__":
     main()
